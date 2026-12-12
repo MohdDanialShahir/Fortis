@@ -2,6 +2,7 @@ from typing import List, Dict
 
 from .config import settings
 from . import vectorstore
+from .ioc import extract_iocs, format_ioc_block
 
 SYSTEM_PERSONA = """You are Fortis, a senior cybersecurity consultant AI. You help clients \
 with security work: reviewing documents, configurations, code, and logs; explaining \
@@ -100,6 +101,16 @@ def build_chat_messages(
     # most recent turns regardless of how much the UI sends.
     history = (history or [])[-_LLM_HISTORY_WINDOW:]
     context = build_context_block(engagement_id, retrieval_query if retrieval_query is not None else user_message)
+    iocs = extract_iocs(f"{user_message}\n{context}")
+    ioc_block = format_ioc_block(iocs)
+    user_payload = f"{context}\n\n"
+    if ioc_block:
+        user_payload += f"{ioc_block}\n\n"
+    user_payload += (
+        f"=== Client question ===\n{user_message}\n\n"
+        "Answer as the consultant, using the framework references above "
+        "and your own cybersecurity knowledge."
+    )
 
     system_content = SYSTEM_PERSONA
     if role in ROLE_PRESETS:
@@ -107,14 +118,5 @@ def build_chat_messages(
 
     messages = [{"role": "system", "content": system_content}]
     messages.extend(history)
-    messages.append(
-        {
-            "role": "user",
-            "content": (
-                f"{context}\n\n=== Client question ===\n{user_message}\n\n"
-                "Answer as the consultant, using the framework references above "
-                "and your own cybersecurity knowledge."
-            ),
-        }
-    )
+    messages.append({"role": "user", "content": user_payload})
     return messages

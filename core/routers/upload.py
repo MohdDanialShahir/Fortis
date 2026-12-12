@@ -6,6 +6,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 
 from ..config import settings
 from ..ingestion import extract_text, chunk_text_enriched
+from ..ioc import extract_iocs
 from .. import vectorstore, store
 
 router = APIRouter(prefix="/upload", tags=["upload"])
@@ -67,6 +68,7 @@ async def upload_file(
         "chunks_indexed": n_added,
         "characters_extracted": len(text),
         "engagement_id": engagement_id,
+        "iocs": extract_iocs(text),
     }
 
 
