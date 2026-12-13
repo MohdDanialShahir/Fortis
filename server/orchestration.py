@@ -134,9 +134,42 @@ class Orchestrator:
             return self._whoami()
         if low.startswith("/close-engagement"):
             return self._close_active()
+        if low.startswith("/iocs"):
+            return self._iocs_cmd()
+        if low.startswith("/help"):
+            return self._help_cmd()
         if low.startswith("/report"):
             return self._report_cmd(t[len("/report"):])
         return None
+
+    def _help_cmd(self) -> str:
+        return (
+            "**Available commands:**\n"
+            "- `/new-engagement Client :: Name` — create & activate an engagement\n"
+            "- `/engagements` — list all engagements\n"
+            "- `/use <engagement_id>` — switch active engagement\n"
+            "- `/whoami` — show active engagement and uploaded files\n"
+            "- `/iocs` — extract and list all IOCs across uploaded documents\n"
+            "- `/report [docx|pptx|pdf]` — generate a security report\n"
+            "- `/close-engagement` — mark the active engagement closed"
+        )
+
+    def _iocs_cmd(self) -> str:
+        from core.ioc import extract_iocs, format_ioc_block
+
+        eng = self.active_engagement()
+        if not eng:
+            return "No active engagement. Use `/new-engagement Client :: Name` or the + button."
+        files = eng.get("files") or []
+        if not files:
+            return "No documents uploaded in the active engagement yet."
+        chunks = []
+        for fname in files:
+            chunks.extend(vectorstore.get_document_chunks(eng["id"], fname))
+        iocs = extract_iocs("\n".join(chunks))
+        if not iocs:
+            return f"No IOCs detected across {len(files)} uploaded document(s)."
+        return f"**IOCs extracted from {len(files)} document(s):**\n\n" + format_ioc_block(iocs)
 
     def _report_cmd(self, body: str) -> str:
         parts = body.strip().split()
@@ -248,7 +281,11 @@ class Orchestrator:
 
         intent = detect_structured_output_request(user_text)
         if intent:
-            effective_role = role if role in rag.ROLE_PRESETS else None
+            effective_role = (
+            rag.detect_chat_role(message)
+            if role == "auto"
+            else (role if role in rag.ROLE_PRESETS else None)
+        )
             reply = _run_async(run_structured_turn(engagement_id, user_text, history or [], intent, effective_role))
             return {"kind": "chat", "text": reply, "upload_note": upload_note}
 
@@ -268,7 +305,11 @@ class Orchestrator:
         from core.condense import condense_query
         from core.config import settings as core_settings
         retrieval_query = await condense_query(history, message, core_settings.rag_level)
-        effective_role = role if role in rag.ROLE_PRESETS else None
+        effective_role = (
+            rag.detect_chat_role(message)
+            if role == "auto"
+            else (role if role in rag.ROLE_PRESETS else None)
+        )
         messages = rag.build_chat_messages(
             engagement_id, message, history, role=effective_role, retrieval_query=retrieval_query
         )

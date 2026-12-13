@@ -1,4 +1,5 @@
-from typing import List, Dict
+import re
+from typing import List, Dict, Optional
 
 from .config import settings
 from . import vectorstore
@@ -89,27 +90,81 @@ def build_context_block(engagement_id: str, query: str) -> str:
 
 _LLM_HISTORY_WINDOW = 16  # messages sent to the model, regardless of archive size
 
+_ROLE_PATTERNS: List[tuple] = [
+    ("code", re.compile(
+        r"\b(sql\s*injection|sqli|xss|csrf|ssrf|cwe-\d+|buffer\s*overflow|"
+        r"deserializ|path\s*traversal|command\s*injection|parameteriz|"
+        r"hardcoded|flask|django|def\s+\w+|function\s+\w+|snippet|source\s*code|code\s*review)\b",
+        re.IGNORECASE,
+    )),
+    ("cti", re.compile(
+        r"\b(mitre|att&ck|t\d{4}(?:\.\d{3})?|ioc|indicator|threat\s*(?:intel|actor|hunt)|"
+        r"osint|virustotal|whois|pyramid\s+of\s+pain|ttp|lateral\s+movement|"
+        r"phishing|malware|ransomware|c2|sha-?256|md5|ip\s+address)\b",
+        re.IGNORECASE,
+    )),
+    ("grc", re.compile(
+        r"\b(nist|iso\s*/?\s*iec\s*27001|iso\s*27001|soc\s*2|pci[\s-]*dss|gdpr|hipaa|"
+        r"cis\s*controls?|isms|policy|policies|standard|procedure|compliance|"
+        r"audit|governance|access\s*control|incident\s*response|sla|risk\s*management)\b",
+        re.IGNORECASE,
+    )),
+]
+
+
+def detect_chat_role(text: str) -> str:
+    """Heuristically infer the best Fortis role preset for a prompt."""
+    t = text or ""
+    scores = {role: len(pat.findall(t)) for role, pat in _ROLE_PATTERNS}
+    best_role, best_hits = max(scores.items(), key=lambda kv: kv[1])
+    return best_role if best_hits > 0 else "general"
+
+
+def _summarize_overflow_history(overflow: List[Dict[str, str]]) -> str:
+    """Compact summary of earlier user turns dropped past the 16-message window."""
+    topics = []
+    for msg in overflow:
+        if msg.get("role") == "user":
+            snippet = " ".join((msg.get("content") or "").split())[:120]
+            if snippet:
+                topics.append(f"- {snippet}")
+    if not topics:
+        return ""
+    return "=== Earlier conversation topics ===\n" + "\n".join(topics[-6:])
+
 
 def build_chat_messages(
     engagement_id: str,
     user_message: str,
     history: List[Dict[str, str]] = None,
-    role: str = None,
+    role: Optional[str] = None,
     retrieval_query: str = None,
 ) -> List[Dict[str, str]]:
     # Persisted history can be long; the model window stays bounded to the
     # most recent turns regardless of how much the UI sends.
-    history = (history or [])[-_LLM_HISTORY_WINDOW:]
+    raw_history = history or []
+    overflow = raw_history[:-_LLM_HISTORY_WINDOW] if len(raw_history) > _LLM_HISTORY_WINDOW else []
+    history = raw_history[-_LLM_HISTORY_WINDOW:]
+
     context = build_context_block(engagement_id, retrieval_query if retrieval_query is not None else user_message)
     iocs = extract_iocs(f"{user_message}\n{context}")
     ioc_block = format_ioc_block(iocs)
+    overflow_block = _summarize_overflow_history(overflow)
+
     user_payload = f"{context}\n\n"
+    if overflow_block:
+        user_payload += f"{overflow_block}\n\n"
     if ioc_block:
         user_payload += f"{ioc_block}\n\n"
+    citation_hint = (
+        "Cite specific [filename — chunk N] sources where applicable. "
+        if "=== Retrieved excerpts from uploaded documents ===" in context
+        else ""
+    )
     user_payload += (
         f"=== Client question ===\n{user_message}\n\n"
-        "Answer as the consultant, using the framework references above "
-        "and your own cybersecurity knowledge."
+        f"Answer as the consultant, using the framework references above "
+        f"and your own cybersecurity knowledge. {citation_hint}".strip()
     )
 
     system_content = SYSTEM_PERSONA

@@ -74,7 +74,11 @@ async def chat_endpoint(req: ChatRequest):
         reply = ri.format_report_reply(result, ri.is_stub_backend())
         await _persist_turn(req.engagement_id, req.message, reply)
         return {"reply": reply}
-    role = req.role if req.role in ROLE_PRESETS else None
+    role = (
+        rag.detect_chat_role(req.message)
+        if req.role == "auto"
+        else (req.role if req.role in ROLE_PRESETS else None)
+    )
     retrieval_query = await condense_query(req.history, req.message, settings.rag_level)
     intent = detect_structured_output_request(req.message)
     if intent:
@@ -110,7 +114,11 @@ async def chat_stream_endpoint(req: ChatRequest):
         async def generator():
             yield reply
         return StreamingResponse(generator(), media_type="text/plain")
-    role = req.role if req.role in ROLE_PRESETS else None
+    role = (
+        rag.detect_chat_role(req.message)
+        if req.role == "auto"
+        else (req.role if req.role in ROLE_PRESETS else None)
+    )
     retrieval_query = await condense_query(req.history, req.message, settings.rag_level)
     intent = detect_structured_output_request(req.message)
     if intent:
