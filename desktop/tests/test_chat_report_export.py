@@ -81,6 +81,8 @@ def stub_llm(monkeypatch):
     monkeypatch.setattr("core.analysis.chat", fake_chat)
     monkeypatch.setattr("core.routers.chat.chat", fake_chat)
     monkeypatch.setattr("core.routers.chat.chat_stream", fake_chat_stream)
+    monkeypatch.setattr("core.report_intent.is_stub_backend", lambda: False)
+    monkeypatch.setattr("server.orchestration.is_stub_backend", lambda: False)
 
 
 @pytest.fixture
