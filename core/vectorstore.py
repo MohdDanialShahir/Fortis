@@ -68,7 +68,12 @@ def seed_framework_chunks(framework: str, chunks: List[Dict[str, str]], force: b
     existing = _frameworks.get(where={"framework": framework})
     if existing["ids"]:
         if not force:
-            return  # already seeded, leave as-is
+            metas = existing.get("metadatas") or []
+            all_built_in = bool(metas) and all(
+                (m or {}).get("source_type") == "built_in" for m in metas
+            )
+            if not (all_built_in and len(existing["ids"]) != len(chunks)):
+                return  # already seeded (or verbatim official doc loaded)
         _frameworks.delete(ids=existing["ids"])
 
     ids = [f"{framework}::{c['id']}" for c in chunks]

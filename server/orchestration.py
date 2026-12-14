@@ -136,6 +136,8 @@ class Orchestrator:
             return self._close_active()
         if low.startswith("/iocs"):
             return self._iocs_cmd()
+        if low.startswith("/attack"):
+            return self._attack_cmd(t[len("/attack"):])
         if low.startswith("/help"):
             return self._help_cmd()
         if low.startswith("/report"):
@@ -150,9 +152,24 @@ class Orchestrator:
             "- `/use <engagement_id>` — switch active engagement\n"
             "- `/whoami` — show active engagement and uploaded files\n"
             "- `/iocs` — extract and list all IOCs across uploaded documents\n"
+            "- `/attack <id|keyword>` — look up MITRE ATT&CK techniques, procedures, and detections\n"
             "- `/report [docx|pptx|pdf]` — generate a security report\n"
             "- `/close-engagement` — mark the active engagement closed"
         )
+
+    def _attack_cmd(self, body: str) -> str:
+        from core.attack import search_attack_procedures
+
+        query = body.strip()
+        if not query:
+            return "Usage: `/attack <technique_id or keyword>` (e.g. `/attack T1059.001` or `/attack lsass`)."
+        matches = search_attack_procedures(query, limit=5)
+        if not matches:
+            return f"No MITRE ATT&CK procedures matched `{query}`."
+        lines = [f"**MITRE ATT&CK matches for `{query}`:**"]
+        for m in matches:
+            lines.append(f"- **{m['id']} — {m['title']}**: {m['text']}")
+        return "\n".join(lines)
 
     def _iocs_cmd(self) -> str:
         from core.ioc import extract_iocs, format_ioc_block

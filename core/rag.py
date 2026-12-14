@@ -3,6 +3,7 @@ from typing import List, Dict, Optional
 
 from .config import settings
 from . import vectorstore
+from .attack import format_attack_context
 from .ioc import extract_iocs, format_ioc_block
 
 SYSTEM_PERSONA = """You are Fortis, a senior cybersecurity consultant AI. You help clients \
@@ -149,6 +150,7 @@ def build_chat_messages(
     context = build_context_block(engagement_id, retrieval_query if retrieval_query is not None else user_message)
     iocs = extract_iocs(f"{user_message}\n{context}")
     ioc_block = format_ioc_block(iocs)
+    attack_block = format_attack_context(iocs.get("attack_techniques", []))
     overflow_block = _summarize_overflow_history(overflow)
 
     user_payload = f"{context}\n\n"
@@ -156,6 +158,8 @@ def build_chat_messages(
         user_payload += f"{overflow_block}\n\n"
     if ioc_block:
         user_payload += f"{ioc_block}\n\n"
+    if attack_block:
+        user_payload += f"{attack_block}\n\n"
     citation_hint = (
         "Cite specific [filename — chunk N] sources where applicable. "
         if "=== Retrieved excerpts from uploaded documents ===" in context
