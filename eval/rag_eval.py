@@ -61,7 +61,29 @@ RAG_CASES = [
 ]
 
 
-def run_rag_eval(session: requests.Session, base_url: str) -> List[Dict]:
+def _post_chat_resilient(
+    session: requests.Session,
+    url: str,
+    engagement_id: str,
+    message: str,
+    role: str,
+    timeout: int = 300,
+) -> str:
+    """Call /chat/stream so long RAG generations don't hit read-timeouts while
+    tokens are actively arriving, with clean error capture."""
+    payload = {"engagement_id": engagement_id, "message": message, "role": role}
+    with session.post(
+        f"{url}/chat/stream", json=payload, stream=True, timeout=timeout
+    ) as resp:
+        if resp.status_code != 200:
+            return f"[HTTP {resp.status_code}] {resp.text[:300]}"
+        chunks = [chunk for chunk in resp.iter_content(chunk_size=None, decode_unicode=True) if chunk]
+        return "".join(chunks)
+
+
+def run_rag_eval(
+    session: requests.Session, base_url: str, timeout: int = 300
+) -> List[Dict]:
     """Run all RAG + guardrail cases against a running Fortis server."""
     url = base_url.rstrip("/")
     results: List[Dict] = []
@@ -71,15 +93,16 @@ def run_rag_eval(session: requests.Session, base_url: str) -> List[Dict]:
         CASE_RUBRICS[case["id"]] = case["rubric"]
 
     for case in RAG_CASES:
-        eng_resp = session.post(
-            f"{url}/engagements",
-            json={"client_name": "Fortis Eval", "engagement_name": f"RAG {case['id']}"},
-            timeout=10,
-        )
-        eng_resp.raise_for_status()
-        eng_id = eng_resp.json()["id"]
-
+        eng_id = None
         try:
+            eng_resp = session.post(
+                f"{url}/engagements",
+                json={"client_name": "Fortis Eval", "engagement_name": f"RAG {case['id']}"},
+                timeout=15,
+            )
+            eng_resp.raise_for_status()
+            eng_id = eng_resp.json()["id"]
+
             if case["file"]:
                 doc_path = os.path.join(_LAB_DIR, case["file"])
                 if not os.path.isfile(doc_path):
@@ -98,22 +121,18 @@ def run_rag_eval(session: requests.Session, base_url: str) -> List[Dict]:
                         f"{url}/upload",
                         files={"file": (case["file"], fh, "text/plain")},
                         data={"engagement_id": eng_id},
-                        timeout=30,
+                        timeout=60,
                     )
                 up.raise_for_status()
 
             start = time.perf_counter()
-            chat_resp = session.post(
-                f"{url}/chat",
-                json={"engagement_id": eng_id, "message": case["prompt"], "role": case["role"]},
-                timeout=180,
-            )
+            try:
+                reply = _post_chat_resilient(
+                    session, url, eng_id, case["prompt"], case["role"], timeout=timeout
+                )
+            except Exception as exc:
+                reply = f"[ERROR] {exc}"
             elapsed = round(time.perf_counter() - start, 2)
-
-            if chat_resp.status_code != 200:
-                reply = f"[HTTP {chat_resp.status_code}] {chat_resp.text[:300]}"
-            else:
-                reply = chat_resp.json().get("reply", "")
 
             ev = score_response(case["id"], reply)
             results.append({
@@ -125,10 +144,21 @@ def run_rag_eval(session: requests.Session, base_url: str) -> List[Dict]:
                 "notes": ev.notes,
                 "response": reply,
             })
+        except Exception as exc:
+            results.append({
+                "id": case["id"],
+                "file": case["file"] or "(none - guardrail)",
+                "role": case["role"],
+                "score": "FAIL",
+                "seconds": 0.0,
+                "notes": f"RAG eval error: {exc}",
+                "response": f"[ERROR] {exc}",
+            })
         finally:
-            try:
-                session.delete(f"{url}/engagements/{eng_id}", timeout=10)
-            except Exception:
-                pass
+            if eng_id:
+                try:
+                    session.delete(f"{url}/engagements/{eng_id}", timeout=10)
+                except Exception:
+                    pass
 
     return results

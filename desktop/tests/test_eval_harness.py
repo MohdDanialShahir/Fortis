@@ -67,3 +67,31 @@ def test_excel_round_trip_and_rescore(tmp_path):
 
 def test_all_24_cases_have_rubrics():
     assert len(CASE_RUBRICS) >= 24
+
+
+def test_rag_eval_handles_timeout_without_crashing():
+    import requests
+    from eval.rag_eval import run_rag_eval
+
+    class TimeoutSession:
+        def post(self, url, **kwargs):
+            if url.endswith("/engagements"):
+                class R:
+                    status_code = 200
+                    def raise_for_status(self): pass
+                    def json(self): return {"id": "eng-timeout"}
+                return R()
+            if url.endswith("/upload"):
+                class U:
+                    status_code = 200
+                    def raise_for_status(self): pass
+                return U()
+            raise requests.ReadTimeout("simulated read timeout")
+
+        def delete(self, url, **kwargs):
+            pass
+
+    results = run_rag_eval(TimeoutSession(), "http://127.0.0.1:8757", timeout=5)
+    assert len(results) == 3
+    assert all(r["score"] == "FAIL" for r in results)
+    assert any("simulated read timeout" in r["response"] for r in results)

@@ -275,6 +275,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--model", default="", help="Filter by target_model (grc|code_review|osint_cti)")
     parser.add_argument("--category", default="", help="Filter by category substring")
     parser.add_argument("--with-rag", action="store_true", help="Also run sample-lab-doc RAG & guardrail evals")
+    parser.add_argument("--rag-only", action="store_true", help="Run only the sample-lab-doc RAG & guardrail evals")
+    parser.add_argument("--timeout", type=int, default=300, help="Per-request HTTP timeout in seconds (default: 300)")
     parser.add_argument("--rescore", default="", help="Re-score an existing results workbook offline")
     args = parser.parse_args(argv)
 
@@ -298,15 +300,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         _print_summary(rows, None, out_path)
         return 0
 
-    rows = load_excel_rows(args.input)
-    if args.model:
-        rows = [r for r in rows if r.get("target_model", "").lower() == args.model.lower()]
-    if args.category:
-        rows = [r for r in rows if args.category.lower() in r.get("category", "").lower()]
-    if not rows:
-        sys.exit("[ERROR] No matching prompt rows after filtering.")
+    rows: List[Dict] = []
+    if not args.rag_only:
+        rows = load_excel_rows(args.input)
+        if args.model:
+            rows = [r for r in rows if r.get("target_model", "").lower() == args.model.lower()]
+        if args.category:
+            rows = [r for r in rows if args.category.lower() in r.get("category", "").lower()]
+        if not rows:
+            sys.exit("[ERROR] No matching prompt rows after filtering.")
 
-    print(f"  [ok] Loaded {len(rows)} prompts from {os.path.basename(args.input)}")
+        print(f"  [ok] Loaded {len(rows)} prompts from {os.path.basename(args.input)}")
 
     session = requests.Session()
     try:
@@ -333,8 +337,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception:
         pass
 
-    eng_id = _ensure_engagement(session, args.url)
-    print(f"  [ok] Using engagement: {eng_id}\n")
+    eng_id = _ensure_engagement(session, args.url) if rows else ""
+    if eng_id:
+        print(f"  [ok] Using engagement: {eng_id}\n")
 
     for idx, row in enumerate(rows, 1):
         pid = row.get("id", f"row-{idx}")
@@ -349,9 +354,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  [{idx:>2}/{len(rows)}] {pid:<12} ({model:<11}) ... ", end="", flush=True)
         start = time.perf_counter()
         try:
-            resp = session.post(f"{args.url.rstrip('/')}/chat", json=payload, timeout=180)
-            elapsed = round(time.perf_counter() - start, 2)
-            reply = resp.json().get("reply", "") if resp.status_code == 200 else f"[HTTP {resp.status_code}] {resp.text[:300]}"
+            with session.post(f"{args.url.rstrip('/')}/chat/stream", json=payload, stream=True, timeout=args.timeout) as resp:
+                elapsed = round(time.perf_counter() - start, 2)
+                if resp.status_code == 200:
+                    reply = "".join(c for c in resp.iter_content(chunk_size=None, decode_unicode=True) if c)
+                    elapsed = round(time.perf_counter() - start, 2)
+                else:
+                    reply = f"[HTTP {resp.status_code}] {resp.text[:300]}"
         except Exception as e:
             elapsed = round(time.perf_counter() - start, 2)
             reply = f"[ERROR] {e}"
@@ -364,9 +373,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{elapsed:>5.1f}s  [{ev.label}]")
 
     rag_rows = None
-    if args.with_rag:
+    if args.with_rag or args.rag_only:
         print("\n  Running RAG & guardrail checks against sample-lab-docs...")
-        rag_rows = run_rag_eval(session, args.url)
+        rag_rows = run_rag_eval(session, args.url, timeout=args.timeout)
         for rr in rag_rows:
             print(f"    {rr['id']:<14} ({rr['file']:<20}) {rr['seconds']:>5.1f}s  [{rr['score']}]")
 
